@@ -536,12 +536,33 @@ InstallerWindow::InstallerWindow(QWidget* parent) : QWidget(parent) {
       tr("An even thirty frames a second, for a machine that cannot hold sixty: each frame "
          "runs two of the game's logic steps, as Crash mode does on the console."));
   hacks_layout->addWidget(fps30_box_);
-  framegen_box_ = new QCheckBox(tr("Frame generation (120 Hz)"));
-  framegen_box_->setToolTip(
-      tr("For a 120 Hz screen: a frame drawn between each two of the game's, the picture a frame "
-         "behind. The game runs at its sixty as ever (thirty in Crash mode); on a machine "
-         "without the power to spare it switches itself off."));
-  hacks_layout->addWidget(framegen_box_);
+  auto* framegen_row = new QHBoxLayout;
+  framegen_row->addWidget(new QLabel(tr("Frame generation")));
+  framegen_combo_ = new QComboBox;
+  framegen_combo_->addItem(tr("Off"), "off");
+  framegen_combo_->addItem(tr("120 Hz"), "120");
+  framegen_combo_->addItem(tr("144 Hz"), "144");
+  framegen_combo_->addItem(tr("165 Hz"), "165");
+  framegen_combo_->addItem(tr("240 Hz"), "240");
+  framegen_combo_->addItem(tr("Auto (the screen's rate)"), "auto");
+  framegen_combo_->setCurrentIndex(0);
+  framegen_combo_->setToolTip(
+      tr("For a 120 or 240 Hz screen: frames drawn between each two of the game's (one for "
+         "120 Hz, three for 240 Hz), the picture a frame behind. The game runs at its sixty as "
+         "ever (thirty in Crash mode); on a machine without the power to spare it switches "
+         "itself off. Pick the rate your screen actually runs at, or Auto to follow the "
+         "monitor the game is on. 144 and 165 Hz (and Auto on such a screen) need vsync on: "
+         "the frames are shared out over the screen's refreshes; with vsync off they round "
+         "down to 120."));
+  framegen_row->addWidget(framegen_combo_, 1);
+  hacks_layout->addLayout(framegen_row);
+  vsync_box_ = new QCheckBox(tr("Vsync"));
+  vsync_box_->setToolTip(
+      tr("On: each frame waits for the screen, so frame generation tops out at its refresh "
+         "rate. Off: frame generation runs at the rate chosen above whatever the screen, "
+         "with tearing; the game itself stays at sixty either way."));
+  vsync_box_->setChecked(true);
+  hacks_layout->addWidget(vsync_box_);
   crash_interp_box_ = new QCheckBox(tr("Smooth Crash mode (60 fps)"));
   crash_interp_box_->setToolTip(
       tr("Crash mode runs at thirty frames a second, as on the console: a frame drawn between "
@@ -865,8 +886,15 @@ void InstallerWindow::LoadSettings(const QString& path) {
   flag("fps_counter", fps_box_);
   flag("portable", portable_box_);
   flag("fps_30", fps30_box_);
-  flag("frame_generation", framegen_box_);
+  if (values.value("frame_generation") == "true") {
+    const QString hz = values.value("frame_generation_hz");
+    const int index = framegen_combo_->findData(hz);
+    framegen_combo_->setCurrentIndex(index > 0 ? index : 1);
+  } else if (values.contains("frame_generation")) {
+    framegen_combo_->setCurrentIndex(0);
+  }
   flag("crash_interpolation", crash_interp_box_);
+  flag("vsync", vsync_box_);
   flag("keyboard", keyboard_box_);
   for (const auto& [setting, edit] : key_edits_) {
     if (values.contains(setting)) {
@@ -983,8 +1011,15 @@ void InstallerWindow::StartInstall() {
         << "spin_lead_ms = " << spin_lead_ms_ << "\n"
         << "fps_counter = " << (fps_box_->isChecked() ? "true" : "false") << "\n"
         << "fps_30 = " << (fps30_box_->isChecked() ? "true" : "false") << "\n"
-        << "frame_generation = " << (framegen_box_->isChecked() ? "true" : "false") << "\n"
+        << "frame_generation = " << (framegen_combo_->currentIndex() != 0 ? "true" : "false") << "\n"
+        << "# Frame generation's rate: 120, 144, 165, 240 (Hz) or auto (the screen's own)\n"
+        << "frame_generation_hz = "
+        << (framegen_combo_->currentIndex() == 0 ? QString("120")
+                                                 : framegen_combo_->currentData().toString())
+        << "\n"
         << "crash_interpolation = " << (crash_interp_box_->isChecked() ? "true" : "false") << "\n"
+        << "# Off: frame generation past the screen's refresh rate (with tearing)\n"
+        << "vsync = " << (vsync_box_->isChecked() ? "true" : "false") << "\n"
         << "# The saves, the caches and the logs in this folder too (userdata, cache, logs)\n"
         << "portable = " << (portable_box_->isChecked() ? "true" : "false") << "\n"
         << "# The keyboard as a pad, and a key (or several, comma separated) per control\n"

@@ -358,7 +358,11 @@ bool PlumeSwapchain::Initialize(plume::RenderDevice* device, SDL_Window* window,
   // paced by its own vblank (testing frame generation on a slower screen).
   if (std::getenv("XERENGE_UNLOCK_FPS") != nullptr || std::getenv("XERENGE_NO_HOST_VSYNC") != nullptr) {
     swap_chain_->setVsyncEnabled(false);
-    REXLOG_WARN("plume: frame rate unlocked - the game runs faster than it should");
+    if (std::getenv("XERENGE_UNLOCK_FPS") != nullptr) {
+      REXLOG_WARN("plume: frame rate unlocked - the game runs faster than it should");
+    } else {
+      REXLOG_INFO("plume: vsync off - the screen not waited for, the game still at its own pace");
+    }
   }
   {
     uint32_t window_width = 0, window_height = 0;
@@ -835,8 +839,20 @@ void PlumeSwapchain::ResizeIfNeeded() {
   uint32_t width = 0;
   uint32_t height = 0;
   WindowPixelSize(&width, &height);
-  if (width == last_width_ && height == last_height_) {
+  // The same size and nothing refused: nothing to do. A swap chain that
+  // refused an image or a present is made again at the same size: moving the
+  // window to another monitor of the same resolution leaves it out of date
+  // (with vsync off on Windows, for good - a black screen), and its size alone
+  // never says so.
+  if (width == last_width_ && height == last_height_ && !swapchain_lost_) {
     return;
+  }
+  // Minimised (no size): nothing to make a swap chain for until it comes back.
+  if (swapchain_lost_ && (width == 0 || height == 0)) {
+    return;
+  }
+  if (swapchain_lost_) {
+    REXLOG_INFO("plume: swap chain out of date - made again at {}x{}", width, height);
   }
 
   // The targets about to be remade may still be drawn to by a frame in flight.
@@ -853,6 +869,8 @@ void PlumeSwapchain::ResizeIfNeeded() {
 
   last_width_ = width;
   last_height_ = height;
+  swapchain_lost_ = false;
+  ++rebuilds_;
   CreateFramebuffers();
   REXLOG_INFO("plume: swapchain resized to {}x{}", last_width_, last_height_);
 }
@@ -1104,6 +1122,7 @@ void PlumeSwapchain::ClearAndPresent(float r, float g, float b, float a, DrawEnc
   auto acquire = [&]() {
     acquire_started = std::chrono::steady_clock::now();
     if (!swap_chain_->acquireTexture(acquire_semaphore_.get(), &image_index)) {
+      swapchain_lost_ = true;
       return false;
     }
     acquire_done = std::chrono::steady_clock::now();
@@ -1469,12 +1488,18 @@ void PlumeSwapchain::ClearAndPresent(float r, float g, float b, float a, DrawEnc
       logged_present = true;
       REXLOG_INFO("plume: DXGI Present on UI thread");
     }
-    run_on_ui_([&] { swap_chain_->present(image_index, &release_semaphore, 1); });
-  } else {
-    swap_chain_->present(image_index, &release_semaphore, 1);
+    run_on_ui_([&] {
+      if (!swap_chain_->present(image_index, &release_semaphore, 1)) {
+        swapchain_lost_ = true;
+      }
+    });
+  } else if (!swap_chain_->present(image_index, &release_semaphore, 1)) {
+    swapchain_lost_ = true;
   }
 #else
-  swap_chain_->present(image_index, &release_semaphore, 1);
+  if (!swap_chain_->present(image_index, &release_semaphore, 1)) {
+    swapchain_lost_ = true;
+  }
 #endif
   const auto present_done = std::chrono::steady_clock::now();
   submit_pending_ = true;
@@ -1549,6 +1574,27 @@ namespace rex::plume_renderer {
 float PlumeSwapchain::DisplayRefreshHz() const {
 #if REX_PLATFORM_UWP
   return 60.0f;
+#elif defined(_WIN32)
+  // Asked of Windows itself, for the monitor the window is on now: this DLL's
+  // own copy of SDL knows nothing of the window the SDK's copy made (see
+  // NativeRenderWindow), so SDL answered 0 here - every time.
+  const HWND hwnd = static_cast<HWND>(native_window_);
+  if (!hwnd) {
+    return 0.0f;
+  }
+  MONITORINFOEXW info{};
+  info.cbSize = sizeof(info);
+  const HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  if (!monitor || !GetMonitorInfoW(monitor, &info)) {
+    return 0.0f;
+  }
+  DEVMODEW mode{};
+  mode.dmSize = sizeof(mode);
+  if (!EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode) ||
+      mode.dmDisplayFrequency <= 1) {
+    return 0.0f;  // 0 and 1 mean the hardware's default, not a rate
+  }
+  return float(mode.dmDisplayFrequency);
 #else
   if (!window_) {
     return 0.0f;

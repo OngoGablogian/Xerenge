@@ -209,8 +209,23 @@ std::vector<std::string> Prepare(const std::filesystem::path& dir, const Config&
   if (conf.Has("prompts")) Env("XERENGE_PROMPTS", conf.Get("prompts"));
   if (conf.Is("renderdoc", "false")) Env("XERENGE_NO_RENDERDOC", "1");
   if (conf.Is("fps_30", "true")) Env("XERENGE_FPS_30", "1");
-  if (conf.Is("frame_generation", "true")) Env("XERENGE_FRAME_GENERATION", "120");
+  // frame_generation_hz = 120, 144, 165, 240 or auto (the screen's own rate;
+  // "1" to the renderer); 120 when missing or anything else.
+  if (conf.Is("frame_generation", "true")) {
+    const char* hz = "120";
+    for (const char* rate : {"144", "165", "240"}) {
+      if (conf.Is("frame_generation_hz", rate)) {
+        hz = rate;
+      }
+    }
+    if (conf.Is("frame_generation_hz", "auto")) {
+      hz = "1";
+    }
+    Env("XERENGE_FRAME_GENERATION", hz);
+  }
   if (conf.Is("crash_interpolation", "false")) Env("XERENGE_CRASH_INTERPOLATION", "0");
+  // vsync = false: the screen not waited for (frame generation above its refresh rate).
+  if (conf.Is("vsync", "false")) Env("XERENGE_NO_HOST_VSYNC", "1");
   if (!conf.Is("aspect_16_9", "false")) Env("XERENGE_ASPECT_16_9", "1");
   if (conf.Has("menu_video")) Env("XERENGE_MENU_VIDEO", conf.Get("menu_video"));
 

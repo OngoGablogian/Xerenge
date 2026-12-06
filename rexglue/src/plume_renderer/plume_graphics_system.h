@@ -217,6 +217,12 @@ class PlumeGraphicsSystem final : public system::IGraphicsSystem {
   std::chrono::steady_clock::time_point framegen_last_arrival_{};
   std::chrono::steady_clock::time_point framegen_paused_until_{};
   double framegen_interval_us_ = 0.0;
+  // The title's rate as FramesToGenerate last found it (60, or 30 in Crash mode).
+  double framegen_title_hz_ = 60.0;
+  // How long the title's own frame takes to present when paced (vsync off,
+  // frames between): the pacing finishes that much sooner. Rises quickly,
+  // falls slowly.
+  double framegen_present_us_ = 1500.0;
   uint32_t framegen_backoff_s_ = 2;
   uint32_t FramesToGenerate();
   // The constant blocks of the last snapshot published (title thread only):

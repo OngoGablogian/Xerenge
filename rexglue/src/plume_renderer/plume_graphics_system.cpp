@@ -35,6 +35,7 @@
 #include <cstring>
 
 #include <algorithm>
+#include <thread>
 
 #include <rex/chrono/clock.h>
 #include <rex/graphics/xenos.h>
@@ -2005,6 +2006,29 @@ namespace {
 // pumping the ring must not wait for one.
 thread_local bool tl_vsync_worker = false;
 
+// XERENGE_NO_HOST_VSYNC (vsync = false in xerenge.conf): the screen's vsync off,
+// the title still held to its own sixty. Nothing then spaces the frames drawn
+// between two of the title's, so they are spaced here: each held until its
+// share of the title's frame has passed (FramegenPaceUntil).
+bool HostVsyncOff() {
+  static const bool off = std::getenv("XERENGE_NO_HOST_VSYNC") != nullptr &&
+                          std::getenv("XERENGE_UNLOCK_FPS") == nullptr;
+  return off;
+}
+
+// Sleeps to a little before `when`, then yields the rest: the OS's sleep alone
+// overshoots by up to a millisecond or more, a quarter of a 240 Hz frame.
+void FramegenPaceUntil(std::chrono::steady_clock::time_point when) {
+  constexpr auto kSpin = std::chrono::microseconds(1500);
+  auto now = std::chrono::steady_clock::now();
+  if (when - now > kSpin) {
+    std::this_thread::sleep_until(when - kSpin);
+  }
+  while (std::chrono::steady_clock::now() < when) {
+    std::this_thread::yield();
+  }
+}
+
 // XERENGE_POWER_MODE (power_mode in xerenge.conf): how the title's thread waits
 // for the vblank between two frames. stock, the default, sleeps for all of it,
 // which lets the CPU clock down; performance sleeps until a lead before the
@@ -2750,6 +2774,8 @@ void PlumeGraphicsSystem::PresentClearColorOnUiThread(uint32_t guest_width,
   // this frame's pending copies - their resolve only shows the picture.
   const uint32_t can_generate = FramesToGenerate();
   const uint32_t generate = hold || framegen_previous_.empty() ? 0u : can_generate;
+  // With vsync off and frames between: when this frame itself goes up.
+  std::chrono::steady_clock::time_point real_frame_at{};
   if (generate != 0) {
     const FramePairing pairing = PairFrames(framegen_previous_, batch);
     static uint32_t reports = 0;
@@ -2786,12 +2812,30 @@ void PlumeGraphicsSystem::PresentClearColorOnUiThread(uint32_t guest_width,
               encode_ctx->system->swap_frontbuffer_.load(std::memory_order_relaxed));
         }
       };
+      // Vsync off: the frames spread evenly over the title's frame - the first
+      // now, each next a share of it later, this frame itself last. Its own
+      // present takes time too (1.5 ms in a race with 1,400 draws), and the
+      // title waits for it: the shares are shortened so that it is done by 80%
+      // of the title's frame. The gap from it to the next frame's first is then
+      // a little longer than the rest (4.9 ms against 3.9 at 240 Hz then).
+      const auto paced_from = std::chrono::steady_clock::now();
+      const double period_us = 1e6 / framegen_title_hz_;
+      const double even_us = 0.97 * period_us / double(generate + 1);
+      const double fit_us = (0.8 * period_us - framegen_present_us_) / double(generate);
+      const auto share =
+          std::chrono::microseconds(int64_t(std::max(0.0, std::min(even_us, fit_us))));
       for (uint32_t k = 1; k <= generate; ++k) {
         BuildInBetween(framegen_previous_, batch, pairing, float(k) / float(generate + 1),
                        framegen_batch_);
         EncodeCtx between{draw_context_.get(), memory_, &framegen_batch_, this};
+        if (HostVsyncOff()) {
+          FramegenPaceUntil(paced_from + share * (k - 1));
+        }
         swapchain_->ClearAndPresent(0.03f, 0.04f, 0.07f, 1.0f, encode, &between, show_only,
                                     false);
+      }
+      if (HostVsyncOff()) {
+        real_frame_at = paced_from + share * generate;
       }
     }
   }
@@ -2842,7 +2886,24 @@ void PlumeGraphicsSystem::PresentClearColorOnUiThread(uint32_t guest_width,
   }
 #endif
 #endif
+  const bool paced = real_frame_at.time_since_epoch().count() != 0;
+  if (paced) {
+    FramegenPaceUntil(real_frame_at);
+  }
+  const auto real_present_started = std::chrono::steady_clock::now();
   swapchain_->ClearAndPresent(0.03f, 0.04f, 0.07f, 1.0f, encode, &ctx, resolve, hold);
+  // How long this frame's own present takes, paced (above): its share of the
+  // schedule. Up quickly, so a heavier scene is allowed for within a few
+  // frames; down slowly; a lone stall (a pipeline made, 100 ms) counted as no
+  // more than 8 ms, so it squeezes the schedule only a little and briefly.
+  if (paced) {
+    const double took_us = std::min(
+        8000.0, double(std::chrono::duration_cast<std::chrono::microseconds>(
+                           std::chrono::steady_clock::now() - real_present_started)
+                           .count()));
+    const double weight = took_us > framegen_present_us_ ? 0.3 : 0.05;
+    framegen_present_us_ = framegen_present_us_ * (1.0 - weight) + took_us * weight;
+  }
 #if !defined(__ANDROID__)
   if (flash_watching) {
     static double corner_average = -1.0, middle_average = -1.0;
@@ -4945,13 +5006,61 @@ uint32_t PlumeGraphicsSystem::FramesToGenerate() {
     return 0;
   }
   const double title_hz = 60.0 / double(vblanks);
+  framegen_title_hz_ = title_hz;
   const double period_us = 1e6 / title_hz;
 
-  // How often the title's frames come, on average. It waits for this thread,
-  // so frames between that cost more than it has to spare slow the game
-  // itself (it is frame-locked): then they are left out for a while, and for
-  // longer each time it happens again.
+  // How often the title's frames come. It waits for this thread, so frames
+  // between that cost more than it has to spare slow the game itself (it is
+  // frame-locked): then fewer are drawn, or none for a while.
+  //   The judging goes by the median of the last 30 frames (half a second):
+  // a menu loading or a camera cut holds up a few frames, which says nothing
+  // of what the frames between cost, and the median does not move for them.
+  // Only far slower (an average under 37.5 fps: a loading screen) is acted
+  // on at once, and only by a second off.
   const auto now = std::chrono::steady_clock::now();
+  static bool generating = false;
+  // A pause just ended, and whether the frames kept their pace through it
+  // (see below).
+  static bool was_paused = false;
+  static bool fine_when_off = false;
+  // The highest rate that has kept up (see below).
+  static double sustained_hz = 1e9;
+  // When it was last lowered or raised, and how long to run at it before the
+  // next rate up is tried again (doubled each time a try fails at once).
+  static auto sustained_changed = now;
+  static double retry_s = 10.0;
+  static bool trying_up = false;
+  constexpr uint32_t kWindow = 30;
+  static std::array<double, kWindow> recent{};
+  static uint32_t recent_count = 0, recent_head = 0;
+  const auto restart_measuring = [&] {
+    framegen_interval_us_ = 0.0;
+    recent_count = 0;
+    recent_head = 0;
+  };
+  // The swap chain made again - a resize, or the window moved to another
+  // monitor. Its remaking holds up a frame or two, which is no measure of
+  // what the frames between cost, and the screen may now run at another
+  // rate: the measuring starts over, the rate lowered so far goes back to the
+  // one asked for, and a pause or its growing length is forgotten.
+  static uint32_t rebuilds_seen = 0;
+  if (const uint32_t rebuilds = swapchain_->Rebuilds(); rebuilds != rebuilds_seen) {
+    rebuilds_seen = rebuilds;
+    if (generating || sustained_hz < 1e9 || now < framegen_paused_until_) {
+      REXLOG_INFO("plume: frame generation - swap chain made again, measuring afresh");
+    }
+    sustained_hz = 1e9;
+    retry_s = 10.0;
+    trying_up = false;
+    fine_when_off = false;
+    was_paused = false;
+    framegen_paused_until_ = {};
+    framegen_backoff_s_ = 2;
+    restart_measuring();
+    framegen_last_arrival_ = now;
+    generating = false;
+    return 0;
+  }
   if (framegen_last_arrival_.time_since_epoch().count() != 0) {
     const double interval =
         double(std::chrono::duration_cast<std::chrono::microseconds>(now - framegen_last_arrival_)
@@ -4959,47 +5068,160 @@ uint32_t PlumeGraphicsSystem::FramesToGenerate() {
     framegen_interval_us_ = framegen_interval_us_ == 0.0
                                 ? interval
                                 : framegen_interval_us_ * 0.9 + std::min(interval, 4 * period_us) * 0.1;
+    recent[recent_head] = interval;
+    recent_head = (recent_head + 1) % kWindow;
+    recent_count = std::min(recent_count + 1, kWindow);
   }
   framegen_last_arrival_ = now;
-  static bool generating = false;
+  // The median of the last 30 intervals, once there are 30 since the
+  // measuring last started over.
+  const auto median_of_recent = [&] {
+    if (recent_count != kWindow) {
+      return 0.0;
+    }
+    std::array<double, kWindow> sorted = recent;
+    std::nth_element(sorted.begin(), sorted.begin() + kWindow / 2, sorted.end());
+    return sorted[kWindow / 2];
+  };
+  // Whether the frames kept their pace through the last pause (no frames
+  // between), and until when that is taken to hold. Far slower with frames
+  // between than without is their cost, not a loading screen: on a machine
+  // with less to spare (four frames' drawing too much at 240 Hz) the frames
+  // came at 22 a second with them and 60 without, and taken each time for
+  // loading - a second off, no rate lower - frame generation went on and off
+  // every second for minutes on end, mostly off.
+  static auto fine_when_off_until = now;
   if (now < framegen_paused_until_) {
+    was_paused = true;
     generating = false;
     return 0;
   }
+  if (was_paused) {
+    was_paused = false;
+    const double paused_median_us = median_of_recent();
+    fine_when_off = paused_median_us != 0.0 && paused_median_us <= period_us * 1.1;
+    fine_when_off_until = now + std::chrono::seconds(4);
+    restart_measuring();
+  }
+  const bool cost_not_loading = fine_when_off && now < fine_when_off_until;
 
-  // The screen's rate: the one asked for, else the display's own.
-  static float display_hz = 0.0f;
+  // The screen's rate, looked at once a second: the window may have moved to
+  // another monitor.
+  static float display_hz = -1.0f;
   static auto display_checked = std::chrono::steady_clock::time_point{};
   if (now - display_checked > std::chrono::seconds(1)) {
     display_checked = now;
     const float hz = swapchain_->DisplayRefreshHz();
     if (hz != display_hz) {
-      REXLOG_INFO("plume: frame generation - display at {:.1f} Hz{}", hz,
+      REXLOG_INFO("plume: frame generation - display at {:.0f} Hz{}{}", hz,
                   FrameGenerationTarget() ? fmt::format(", {} Hz asked for", FrameGenerationTarget())
-                                          : std::string());
+                                          : std::string(", its rate asked for (auto)"),
+                  HostVsyncOff() ? ", vsync off" : "");
+      // Another screen: what was learned on the last one no longer holds.
+      if (display_hz > 0.0f) {
+        sustained_hz = 1e9;
+        retry_s = 10.0;
+        trying_up = false;
+        sustained_changed = now;
+      }
       display_hz = hz;
     }
   }
-  const double target_hz = !general                 ? 60.0
-                           : FrameGenerationTarget() ? double(FrameGenerationTarget())
-                                                     : double(display_hz);
-  const uint32_t frames =
-      uint32_t(std::clamp(std::lround(target_hz / title_hz) - 1, 0l, 3l));
+  // The rate aimed at: the one asked for; or (auto, XERENGE_FRAME_GENERATION=1)
+  // the screen's own. With vsync on, never above the screen's: each present
+  // waits for its refresh, so more frames than it shows only slow the game
+  // (240 asked for on a 165 Hz screen gives 165). Unknown (0), the screen sets
+  // no bound. With vsync off, in whole multiples of the title's rate (auto on
+  // a 165 Hz screen gives 120): nothing there to time an uneven number of
+  // frames to.
+  const double asked_hz = !general                 ? 60.0
+                          : FrameGenerationTarget() ? double(FrameGenerationTarget())
+                          : display_hz > 0.0f       ? double(display_hz)
+                                                    : 120.0;
+  const bool screen_bound =
+      general && display_hz > 0.0f && (!FrameGenerationTarget() || !HostVsyncOff());
+  const double screen_hz =
+      !screen_bound  ? 1e9
+      : HostVsyncOff() ? std::floor(double(display_hz) / title_hz + 0.05) * title_hz
+                       : double(display_hz);
+  const double target_hz = std::max(title_hz, std::min(asked_hz, screen_hz));
+  // Up to seven between: 240 Hz from the title's sixty takes three, from Crash
+  // mode's thirty seven. Capped at the highest rate that has kept up, lowered
+  // each time one proves too much for the screen or the machine (a 240 Hz
+  // setting on a 165 Hz screen, say); in frames a second, so the race's sixty
+  // and Crash mode's thirty each get as many between as fit.
+  const double capped_hz = std::min(target_hz, sustained_hz);
+  // Frames shown for each of the title's (the frames between and its own).
+  // A whole number (240 Hz from 60: 4) - the same every frame. Otherwise, with
+  // vsync on, the screen's refreshes are shared out: 165 Hz from 60 is 2.75,
+  // so three frames, three, three, two, over and over - each spread evenly
+  // over its own frame (thirds, then halves), the swap chain's queue taking up
+  // the difference. Of the ways tried, the one nearest steady motion: off by
+  // at most 0.14 of a frame at 165 Hz, 0.17 at 144 (against 0.23 and 0.27 for
+  // 120 Hz shown on those screens, 0.46 and 0.52 for the title's own 60).
+  const double shown_per_frame = std::min(capped_hz / title_hz, 8.0);
+  // Only at the screen's own rate: there each present fills one refresh, and
+  // the screen's pace is what spaces them.
+  const bool uneven = !HostVsyncOff() && std::abs(capped_hz - double(display_hz)) < 0.5 &&
+                      std::abs(shown_per_frame - std::round(shown_per_frame)) > 0.02;
+  static double shown_owed = 0.0;
+  // Rounded down when not shared out (vsync off: 165 Hz asked for gives 120).
+  uint32_t shown = uint32_t(std::max(1.0, std::floor(shown_per_frame + 0.02)));
+  if (uneven) {
+    shown_owed += shown_per_frame;
+    shown = uint32_t(std::max(1.0, std::floor(shown_owed)));
+    shown_owed -= double(shown);
+  } else {
+    shown_owed = 0.0;
+  }
+  const uint32_t frames = std::min(shown - 1, 7u);
+  // More than one frame between on average, and whether any at all.
+  const bool several = shown_per_frame > 2.02;
+  const bool some = shown_per_frame > 1.02;
 
   static auto generating_since = now;
-  if (generating && frames != 0 && framegen_interval_us_ > period_us * 1.12) {
+  const double median_us = median_of_recent();
+  const bool judged = median_us != 0.0;
+
+  // More than one between, and the title steadily a little slow: one fewer
+  // from now on rather than none - the rate stepping down to the one the
+  // screen keeps up with. The bar is lower than for turning it off, since
+  // three presents on a 165 Hz screen (18.2 ms) slow the title only 9%.
+  // (Far slower - half speed, a loading screen or a menu being built - is
+  // not this: that is the second off below, and the rate stays.)
+  if (generating && judged && several && median_us > period_us * 1.05 &&
+      (median_us <= period_us * 1.6 || cost_not_loading)) {
+    // The next whole multiple down: 240 to 180, 165 to 120.
+    sustained_hz = (std::ceil(shown_per_frame - 0.02) - 1.0) * title_hz;
+    // A try at a higher rate that failed at once: longer before the next.
+    if (trying_up) {
+      retry_s = std::min(retry_s * 2.0, 160.0);
+    }
+    trying_up = false;
+    sustained_changed = now;
+    REXLOG_WARN("plume: frame generation - the title slowed to {:.1f} fps at {:.0f} Hz, "
+                "{:.0f} Hz for now (the next rate up tried again in {:.0f} s)",
+                1e6 / median_us, capped_hz, sustained_hz, retry_s);
+    restart_measuring();
+    generating = false;
+    return 0;
+  }
+  const bool loading =
+      !cost_not_loading &&
+      (framegen_interval_us_ > period_us * 1.6 || (judged && median_us > period_us * 1.6));
+  if (generating && some && ((judged && median_us > period_us * 1.12) || loading)) {
     // Far slower: a loading screen, not these frames - a second off, no
     // longer. A little slower: these frames are what it cannot afford, and
     // they stay off longer each time.
-    const bool loading = framegen_interval_us_ > period_us * 1.6;
     const uint32_t seconds = loading ? 1u : framegen_backoff_s_;
     REXLOG_WARN("plume: frame generation - the title slowed to {:.1f} fps, off for {} s{}",
-                1e6 / framegen_interval_us_, seconds, loading ? " (loading)" : "");
+                1e6 / (judged ? median_us : framegen_interval_us_), seconds,
+                loading ? " (loading)" : "");
     framegen_paused_until_ = now + std::chrono::seconds(seconds);
     if (!loading) {
       framegen_backoff_s_ = std::min(framegen_backoff_s_ * 2, 64u);
     }
-    framegen_interval_us_ = 0.0;
+    restart_measuring();
     generating = false;
     return 0;
   }
@@ -5007,14 +5229,32 @@ uint32_t PlumeGraphicsSystem::FramesToGenerate() {
   if (generating && now - generating_since > std::chrono::seconds(20)) {
     framegen_backoff_s_ = 2;
   }
-  if (!generating && frames != 0) {
+  // Below the rate asked for and running well at it for a while: the next
+  // rate up is tried again - what slowed it may have passed (a heavy scene, a
+  // stutter), or the window be on a faster screen now.
+  if (generating && capped_hz < target_hz &&
+      now - sustained_changed > std::chrono::duration<double>(retry_s)) {
+    const double next_hz = sustained_hz + title_hz;
+    sustained_hz = next_hz >= target_hz ? 1e9 : next_hz;
+    trying_up = true;
+    sustained_changed = now;
+    REXLOG_INFO("plume: frame generation - trying {:.0f} Hz again", std::min(next_hz, target_hz));
+    restart_measuring();
+    generating = false;
+    return 0;
+  }
+  // A try that has held a while: the next failure waits the short time again.
+  if (trying_up && generating && now - sustained_changed > std::chrono::seconds(5)) {
+    trying_up = false;
+    retry_s = 10.0;
+  }
+  if (!generating && some) {
     generating_since = now;
-  }
-  if (!generating && frames != 0) {
+    shown_owed = 0.0;
     // Measured afresh with the frames between.
-    framegen_interval_us_ = 0.0;
+    restart_measuring();
   }
-  generating = frames != 0;
+  generating = some;
   return frames;
 }
 

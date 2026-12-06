@@ -121,7 +121,8 @@ class InstallerWindow : public QWidget {
   QCheckBox* fps_box_ = nullptr;
   QCheckBox* portable_box_ = nullptr;
   QCheckBox* fps30_box_ = nullptr;
-  QCheckBox* framegen_box_ = nullptr;
+  QComboBox* framegen_combo_ = nullptr;
+  QCheckBox* vsync_box_ = nullptr;
   QCheckBox* crash_interp_box_ = nullptr;
   // The keyboard as a pad: on or off, and a key per pad control (keybind_*).
   QCheckBox* keyboard_box_ = nullptr;

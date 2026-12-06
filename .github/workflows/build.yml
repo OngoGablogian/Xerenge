@@ -2,7 +2,7 @@ name: Build
 
 # Builds the whole game, the way re:Blue's CI does: the three files the build
 # needs from the disc (default.xex and the two shader templates) come from the
-# private shipa-2/xerenge-assets repository, read with the ASSETS_TOKEN secret.
+# private <owner>/xerenge-assets repository (the repo owner's own), read with the ASSETS_TOKEN secret.
 # What is kept is the compiled game and the installer that installs it - never
 # the disc files, generated/ or the translated shader sources.
 #
@@ -20,7 +20,7 @@ on:
       job:
         description: Run only this job (a manual dispatch only; a push always builds everything)
         type: choice
-        options: [all, linux-amd64, win-amd64, uwp-amd64, android-arm64, macos-arm64, lobby-server, mods]
+        options: [all, win-amd64, lobby-server, mods]
         default: all
 
 permissions:
@@ -32,7 +32,8 @@ concurrency:
 
 jobs:
   linux-amd64:
-    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'linux-amd64'
+    # Disabled in this fork: only win-amd64, lobby-server and mods are built.
+    if: false
     runs-on: ubuntu-24.04
     env:
       CC: clang
@@ -79,8 +80,8 @@ jobs:
           if [ -z "$ASSETS_TOKEN" ]; then
             echo "::error::ASSETS_TOKEN is not set"; exit 1
           fi
-          git clone --depth 1 "https://x-access-token:${ASSETS_TOKEN}@github.com/shipa-2/xerenge-assets.git" "$RUNNER_TEMP/assets"
-          git -C "$RUNNER_TEMP/assets" remote set-url origin https://github.com/shipa-2/xerenge-assets.git
+          git clone --depth 1 "https://x-access-token:${ASSETS_TOKEN}@github.com/${{ github.repository_owner }}/xerenge-assets.git" "$RUNNER_TEMP/assets"
+          git -C "$RUNNER_TEMP/assets" remote set-url origin https://github.com/${{ github.repository_owner }}/xerenge-assets.git
           # Older assets keep the European files in game/ rather than game_eu/.
           [ -d "$RUNNER_TEMP/assets/game_eu" ] || mv "$RUNNER_TEMP/assets/game" "$RUNNER_TEMP/assets/game_eu"
           ls -la "$RUNNER_TEMP/assets/game_eu" "$RUNNER_TEMP/assets/game_eu/graphics"
@@ -231,8 +232,8 @@ jobs:
           if [ -z "$ASSETS_TOKEN" ]; then
             echo "::error::ASSETS_TOKEN is not set"; exit 1
           fi
-          git clone --depth 1 "https://x-access-token:${ASSETS_TOKEN}@github.com/shipa-2/xerenge-assets.git" ../xerenge-assets
-          git -C ../xerenge-assets remote set-url origin https://github.com/shipa-2/xerenge-assets.git
+          git clone --depth 1 "https://x-access-token:${ASSETS_TOKEN}@github.com/${{ github.repository_owner }}/xerenge-assets.git" ../xerenge-assets
+          git -C ../xerenge-assets remote set-url origin https://github.com/${{ github.repository_owner }}/xerenge-assets.git
           [ -d ../xerenge-assets/game_eu ] || mv ../xerenge-assets/game ../xerenge-assets/game_eu
           ls -la ../xerenge-assets/game_eu ../xerenge-assets/game_eu/graphics
 
@@ -336,7 +337,8 @@ jobs:
   # host: REXGLUE_CODEGEN names the host SDK build's, the way a cross build
   # does (generated/rexglue.cmake).
   uwp-amd64:
-    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'uwp-amd64'
+    # Disabled in this fork: only win-amd64, lobby-server and mods are built.
+    if: false
     runs-on: windows-latest
     defaults:
       run:
@@ -384,8 +386,8 @@ jobs:
           if [ -z "$ASSETS_TOKEN" ]; then
             echo "::error::ASSETS_TOKEN is not set"; exit 1
           fi
-          git clone --depth 1 "https://x-access-token:${ASSETS_TOKEN}@github.com/shipa-2/xerenge-assets.git" ../xerenge-assets
-          git -C ../xerenge-assets remote set-url origin https://github.com/shipa-2/xerenge-assets.git
+          git clone --depth 1 "https://x-access-token:${ASSETS_TOKEN}@github.com/${{ github.repository_owner }}/xerenge-assets.git" ../xerenge-assets
+          git -C ../xerenge-assets remote set-url origin https://github.com/${{ github.repository_owner }}/xerenge-assets.git
           [ -d ../xerenge-assets/game_eu ] || mv ../xerenge-assets/game ../xerenge-assets/game_eu
 
       - name: Resolve SDK/plume/XenosRecomp commits
@@ -459,7 +461,8 @@ jobs:
   # without it a key made for this run signs it, and an installed copy has to be
   # removed first.
   android-arm64:
-    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'android-arm64'
+    # Disabled in this fork: only win-amd64, lobby-server and mods are built.
+    if: false
     runs-on: ubuntu-24.04
     env:
       CC: clang
@@ -512,8 +515,8 @@ jobs:
           if [ -z "$ASSETS_TOKEN" ]; then
             echo "::error::ASSETS_TOKEN is not set"; exit 1
           fi
-          git clone --depth 1 "https://x-access-token:${ASSETS_TOKEN}@github.com/shipa-2/xerenge-assets.git" "$RUNNER_TEMP/assets"
-          git -C "$RUNNER_TEMP/assets" remote set-url origin https://github.com/shipa-2/xerenge-assets.git
+          git clone --depth 1 "https://x-access-token:${ASSETS_TOKEN}@github.com/${{ github.repository_owner }}/xerenge-assets.git" "$RUNNER_TEMP/assets"
+          git -C "$RUNNER_TEMP/assets" remote set-url origin https://github.com/${{ github.repository_owner }}/xerenge-assets.git
           # Older assets keep the European files in game/ rather than game_eu/.
           [ -d "$RUNNER_TEMP/assets/game_eu" ] || mv "$RUNNER_TEMP/assets/game" "$RUNNER_TEMP/assets/game_eu"
 
@@ -608,7 +611,8 @@ jobs:
   # tools and Qt for the installer, no Vulkan or windowing packages. Intel
   # Macs are not built: that build never worked.
   macos-arm64:
-    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'macos-arm64'
+    # Disabled in this fork: only win-amd64, lobby-server and mods are built.
+    if: false
     # macos-14's default Xcode is 15.x (AppleClang 15); the SDK needs AppleClang
     # 16+ (Xcode 16+) for C++23. macos-15 defaults to a new enough Xcode.
     runs-on: macos-15
@@ -639,8 +643,8 @@ jobs:
           if [ -z "$ASSETS_TOKEN" ]; then
             echo "::error::ASSETS_TOKEN is not set"; exit 1
           fi
-          git clone --depth 1 "https://x-access-token:${ASSETS_TOKEN}@github.com/shipa-2/xerenge-assets.git" "$RUNNER_TEMP/assets"
-          git -C "$RUNNER_TEMP/assets" remote set-url origin https://github.com/shipa-2/xerenge-assets.git
+          git clone --depth 1 "https://x-access-token:${ASSETS_TOKEN}@github.com/${{ github.repository_owner }}/xerenge-assets.git" "$RUNNER_TEMP/assets"
+          git -C "$RUNNER_TEMP/assets" remote set-url origin https://github.com/${{ github.repository_owner }}/xerenge-assets.git
           # Older assets keep the European files in game/ rather than game_eu/.
           [ -d "$RUNNER_TEMP/assets/game_eu" ] || mv "$RUNNER_TEMP/assets/game" "$RUNNER_TEMP/assets/game_eu"
           ls -la "$RUNNER_TEMP/assets/game_eu" "$RUNNER_TEMP/assets/game_eu/graphics"
@@ -793,7 +797,8 @@ jobs:
   # latest release.
   release:
     needs: [linux-amd64, win-amd64, uwp-amd64, android-arm64, macos-arm64, lobby-server, mods]
-    if: github.ref == 'refs/heads/main'
+    # Disabled in this fork: it publishes every platform's installer, most of which are not built.
+    if: false
     runs-on: ubuntu-24.04
     permissions:
       contents: write

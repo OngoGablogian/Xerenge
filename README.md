@@ -134,7 +134,7 @@ The game runs at its own pace, not the renderer's. Its logic steps on a fixed
 timer, and each frame is held to the console's 60 Hz vblank by default - 30
 fps in Crash mode, as on the console. A 30 fps lock (two logic steps a frame,
 everywhere) and frame generation (a frame drawn between each two of the
-game's, for 90-120 Hz screens, including through Crash mode's lock) are both
+game's, or three for 240 Hz, for 90-240 Hz screens, including through Crash mode's lock) are both
 shipped settings, off by default; `XERENGE_UNLOCK_FPS=1` instead lifts the cap
 entirely and lets the logic follow the wall clock.
 

@@ -236,30 +236,56 @@ const std::vector<Setting>& Settings() {
     speed.running = [] { return units::KilometresShown() ? 1 : 0; };
     s.push_back(speed);
 
-    // The frame rates: 30 is fps_30, 120 frame_generation (for the race and
-    // Crash mode alike), Crash mode's 60 crash_interpolation.
+    // The frame rates: 30 is fps_30, 120, 144, 165, 240 and AUTO (the
+    // screen's own) frame_generation with frame_generation_hz (for the race
+    // and Crash mode alike), Crash mode's 60 crash_interpolation.
+    static const char* const kFramegenHz[] = {"", "", "120", "144", "165", "240", "auto"};
+    auto framegen_option = [] {
+      if (!ConfFlag("frame_generation", false)) {
+        return 0;
+      }
+      const std::string hz = ConfValue("frame_generation_hz", "120");
+      for (int i = 2; i < 7; ++i) {
+        if (hz == kFramegenHz[i]) {
+          return i;
+        }
+      }
+      return 2;
+    };
     Setting game_fps{20, kHacks, "GAME FPS"};
-    game_fps.options = {{"30", ""}, {"60", ""}, {"120", ""}};
-    game_fps.get = [] {
-      return ConfFlag("fps_30", false) ? 0 : ConfFlag("frame_generation", false) ? 2 : 1;
+    game_fps.options = {{"30", ""}, {"60", ""}, {"120", ""}, {"144", ""},
+                        {"165", ""}, {"240", ""}, {"AUTO", ""}};
+    game_fps.get = [framegen_option] {
+      const int framegen = framegen_option();
+      return ConfFlag("fps_30", false) ? 0 : framegen != 0 ? framegen : 1;
     };
     game_fps.set = [](int option) {
       WriteConf("fps_30", option == 0 ? "true" : "false");
-      WriteConf("frame_generation", option == 2 ? "true" : "false");
+      WriteConf("frame_generation", option >= 2 ? "true" : "false");
+      if (option >= 2) {
+        WriteConf("frame_generation_hz", kFramegenHz[option]);
+      }
     };
     s.push_back(game_fps);
     Setting crash_fps{21, kHacks, "CRASH FPS"};
-    crash_fps.options = {{"30", ""}, {"60", ""}, {"120", ""}};
-    crash_fps.get = [] {
-      return !ConfFlag("crash_interpolation", true) ? 0 : ConfFlag("frame_generation", false) ? 2 : 1;
+    crash_fps.options = {{"30", ""}, {"60", ""}, {"120", ""}, {"144", ""},
+                         {"165", ""}, {"240", ""}, {"AUTO", ""}};
+    crash_fps.get = [framegen_option] {
+      const int framegen = framegen_option();
+      return !ConfFlag("crash_interpolation", true) ? 0 : framegen != 0 ? framegen : 1;
     };
     crash_fps.set = [](int option) {
       WriteConf("crash_interpolation", option == 0 ? "false" : "true");
-      if (option == 2) {
+      if (option >= 2) {
         WriteConf("frame_generation", "true");
+        WriteConf("frame_generation_hz", kFramegenHz[option]);
       }
     };
     s.push_back(crash_fps);
+    // The screen's vsync (XERENGE_NO_HOST_VSYNC when off): off, frame generation
+    // goes past the screen's refresh rate, its frames spaced by the renderer and
+    // torn where they land; the game itself stays at its sixty either way.
+    s.push_back({29, kHacks, "VSYNC", "vsync", OffOn(), 1});
     s.push_back({22, kHacks, "COLOUR GRADING", "colour_grade", {{"AS ON THE CONSOLE", "1"}, {"HALF", "0.5"}, {"OFF", "0"}}, 0});
     s.push_back({23, kHacks, "ASYNCHRONOUS PRESENTATION", "async_present", OffOn(), 0});
     s.push_back({24, kHacks, "EARLY SUBMIT", "early_submit", OffOn(), 1});

@@ -82,6 +82,10 @@ class PlumeSwapchain {
   bool CanHoldFrames() const { return scene_texture_ != nullptr; }
   // The refresh rate of the display the window is on, in Hz; 0 when unknown.
   float DisplayRefreshHz() const;
+  // How many times the swap chain has been made again since the start (a
+  // resize, or out of date after a move to another monitor): frame generation
+  // starts its measuring over when this changes.
+  uint32_t Rebuilds() const { return rebuilds_; }
 #if REX_PLATFORM_UWP
   // DXGI Present for a CoreWindow swapchain must run on the UI thread;
   // the rest of the frame (record/execute/GPU wait) stays off it.
@@ -299,6 +303,10 @@ class PlumeSwapchain {
 
   uint32_t last_width_ = 0;
   uint32_t last_height_ = 0;
+  // The swap chain refused an image or a present (out of date - the window
+  // moved to another monitor, say): made again next frame even at the same size.
+  bool swapchain_lost_ = false;
+  uint32_t rebuilds_ = 0;
   bool ready_ = false;
 };
 
