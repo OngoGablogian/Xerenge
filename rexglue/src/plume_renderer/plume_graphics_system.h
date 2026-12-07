@@ -224,6 +224,11 @@ class PlumeGraphicsSystem final : public system::IGraphicsSystem {
   // falls slowly.
   double framegen_present_us_ = 1500.0;
   uint32_t framegen_backoff_s_ = 2;
+  // Vsync on, below the screen's rate: how many refreshes this title frame
+  // fills (FramesToGenerate). The frames between and the title's own go up on
+  // some of them, spaced out; the rest show the last picture again. 0: one
+  // present for each frame, as at the screen's own rate or with vsync off.
+  uint32_t framegen_slots_ = 0;
   uint32_t FramesToGenerate();
   // The constant blocks of the last snapshot published (title thread only):
   // the next one shares them when its words are the same (AssignShared).
