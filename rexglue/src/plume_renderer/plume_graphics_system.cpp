@@ -2862,6 +2862,18 @@ void PlumeGraphicsSystem::PresentClearColorOnUiThread(uint32_t guest_width,
       if (HostVsyncOff()) {
         real_frame_at = paced_from + share * generate;
       }
+    } else if (!HostVsyncOff() && swapchain_->CanHoldFrames()) {
+      // A cut: nothing drawn between, but with vsync on the frame still waits
+      // for its own refresh - the last picture shown again on the ones before
+      // it. Gone straight up, it showed refreshes early and the next frame's
+      // first refreshes stood empty: in a race, where a quarter of the frames
+      // can be cuts, the screen went without a new present 50 times in two
+      // seconds of 330 (120 Hz on a 165 Hz screen).
+      const uint32_t before =
+          framegen_slots_ > generate + 1 ? framegen_slots_ - 1 : generate;
+      for (uint32_t k = 0; k < before; ++k) {
+        swapchain_->ClearAndPresent(0.03f, 0.04f, 0.07f, 1.0f, nullptr, nullptr, nullptr, true);
+      }
     }
   }
 #if defined(__ANDROID__)
