@@ -155,18 +155,59 @@ std::wstring OwnArguments() {
   return line;
 }
 
-void Env(const char* name, const std::string& value) {
+void SetEnv(const char* name, const std::string& value) {
   SetEnvironmentVariableW(Widen(name).c_str(), Widen(value).c_str());
 }
+void UnsetEnv(const char* name) {
+  SetEnvironmentVariableW(Widen(name).c_str(), nullptr);
+}
 #else
-void Env(const char* name, const std::string& value) {
+void SetEnv(const char* name, const std::string& value) {
   setenv(name, value.c_str(), 1);
 }
+void UnsetEnv(const char* name) {
+  unsetenv(name);
+}
 #endif
+
+// The game's own settings it was given, by name (XERENGE_LAUNCHER_ENV). The
+// Settings screen's restart (xerenge_restart.cpp) starts this launcher again
+// from the game, whose environment it inherits: a setting turned off there -
+// vsync back on, frame generation off - would have stayed as the last start
+// left it, since nothing is set for a setting that is off. The ones the last
+// start set are taken away first (ForgetLastLaunch); any set by hand before
+// the first start are left alone.
+std::string g_launch_env;
+void Env(const char* name, const std::string& value) {
+  SetEnv(name, value);
+  if (std::string(name).rfind("XERENGE_", 0) == 0) {
+    g_launch_env += (g_launch_env.empty() ? "" : ";") + std::string(name);
+    SetEnv("XERENGE_LAUNCHER_ENV", g_launch_env);
+  }
+}
+void ForgetLastLaunch() {
+  const char* last = std::getenv("XERENGE_LAUNCHER_ENV");
+  std::string names = last ? last : "";
+  size_t start = 0;
+  while (start < names.size()) {
+    size_t end = names.find(';', start);
+    if (end == std::string::npos) {
+      end = names.size();
+    }
+    const std::string name = names.substr(start, end - start);
+    if (name.rfind("XERENGE_", 0) == 0) {
+      UnsetEnv(name.c_str());
+    }
+    start = end + 1;
+  }
+  UnsetEnv("XERENGE_LAUNCHER_ENV");
+  g_launch_env.clear();
+}
 
 // The game's environment and arguments from the settings, as the batch file
 // and the shell script the installer used to write set them.
 std::vector<std::string> Prepare(const std::filesystem::path& dir, const Config& conf) {
+  ForgetLastLaunch();
   if (!conf.Is("bloom", "true")) Env("XERENGE_NO_BLOOM", "1");
   if (!conf.Is("motion_blur", "true")) Env("XERENGE_NO_MOTION_BLUR", "1");
 
